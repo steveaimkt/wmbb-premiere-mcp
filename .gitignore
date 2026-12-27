@@ -12,3 +12,7 @@ dist/
 
 # Worktrees
 .worktrees/
+
+# Python cache
+__pycache__/
+*.pyc

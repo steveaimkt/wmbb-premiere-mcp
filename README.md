@@ -7,13 +7,13 @@
 <p align="center">
   <a href="LICENSE.md"><img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Premiere%20Pro-Beta-9999FF?style=flat-square" alt="Premiere Pro Beta">
-  <img src="https://img.shields.io/badge/tools-26-blue?style=flat-square" alt="tools: 26">
+  <img src="https://img.shields.io/badge/tools-27-blue?style=flat-square" alt="tools: 27">
   <img src="https://img.shields.io/github/stars/steveaimkt/wmbb-premiere-mcp?style=flat-square" alt="GitHub stars">
 </p>
 
 <p align="center">
   <a href="#설치">설치</a> ·
-  <a href="#툴-26개">툴 26개</a> ·
+  <a href="#툴-27개">툴 27개</a> ·
   <a href="docs/INSTALL.md">설치 상세</a> ·
   <a href="skills/README.md">스킬</a> ·
   <a href="docs/KNOWN_ISSUES.md">알려진 이슈</a> ·
@@ -99,7 +99,7 @@ MCP 서버 (node)    요청을 임시 폴더에 파일로 쓴다
 |---|---|
 | **MCP 프롬프트 2개** | `cut_edit_workflow`(컷편집), `caption_review_workflow`(자막). 스킬이 없는 클라이언트도 같은 절차로 실행한다 |
 | **스킬 3개** | `프리미어-컷편집`, `자막-검수`: 실제 촬영본에서 잰 기준값과, 재편집 비용을 치르며 알게 된 실패 사례를 담았다. `프리미어-MCP-설치`: 설치를 한 단계씩 진행하고 점검한다 |
-| **툴 26개** | 컷 계획·적용, 자막, 클립 배치, 안전장치, 화면 확인, 조회 |
+| **툴 27개** | 컷 계획·적용, 자막, 클립 배치, 안전장치, 화면 확인, 조회 |
 | **브릿지 패널** | 프리미어 `Window > Extensions > MCP Bridge (CEP)` |
 
 ### 컷편집은 이렇게 진행된다
@@ -216,7 +216,7 @@ faster-whisper를 가상환경에 설치했다면 `env` 에 `"PYTHON_PATH": "<�
 
 #### 스킬이 왜 필요한가
 
-①~③ 까지 하면 AI 클라이언트가 프리미어를 조작할 수 있다. 하지만 서버가 주는 것은 **툴 26개**뿐이다. 어떤 순서로 분석하고, 어디서 멈춰 승인을 받고, 무엇을 기준으로 자를지는 정해져 있지 않다.
+①~③ 까지 하면 AI 클라이언트가 프리미어를 조작할 수 있다. 하지만 서버가 주는 것은 **툴 27개**뿐이다. 어떤 순서로 분석하고, 어디서 멈춰 승인을 받고, 무엇을 기준으로 자를지는 정해져 있지 않다.
 
 **스킬은 그 작업 절차를 적은 파일이다.** 실제 촬영본을 편집하면서 정한 기준값(몇 초 이상의 공백을 자를지, 인터뷰에서는 반복 탐지를 믿지 않는다 등)과, 한 번 실수해서 재편집한 뒤 추가한 확인 단계가 들어 있다. 스킬 없이도 툴은 동작하지만, 그러면 매번 순서와 기준을 말로 설명해야 한다.
 
@@ -314,14 +314,14 @@ npm run setup:doctor
 
 [원본 프로젝트](https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP#install)는 npm 패키지(`npm install -g adobe-premiere-pro-mcp`), 클로드 코드·Codex 플러그인, 클로드 데스크톱 원클릭 번들(`.mcpb`)로도 설치할 수 있다. **이 방법들은 원본 서버(툴 283개)를 설치한다.** 이 포크의 컷편집·자막 기능은 들어 있지 않다. 이 포크는 위의 저장소 클론 방식으로 설치한다.
 
-## 툴 26개
+## 툴 27개
 
 | 분류 | 툴 |
 |---|---|
 | 컷 · 계획 | `analyze_sequence_cuts` · `analyze_speech_edit_points` · `find_speech_spans` |
 | 컷 · 적용 | `apply_sequence_cuts` · `apply_timeline_removals` · `razor_timeline_at_time` · `remove_from_timeline` · `trim_clip` |
 | 자막 | `export_captions` · `proofread_transcript` · `read_sequence_captions` |
-| 배치 | `insert_clip` |
+| 배치 | `import_media` · `insert_clip` (V2 이상 + overwrite + `withAudio:false` = 오버레이 모드) |
 | 안전장치 | `backup_sequence` · `restore_sequence_backup` · `duplicate_sequence` · `undo` · `save_project` |
 | 확인 | `export_frame` · `export_sequence` |
 | 조회 | `get_project_info` · `list_sequences` · `get_active_sequence` · `set_active_sequence` · `list_sequence_tracks` · `list_project_items` · `get_clip_properties` |
