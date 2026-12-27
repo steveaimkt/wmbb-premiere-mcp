@@ -14,6 +14,7 @@ import { buildCues, serializeCues } from '../utils/captions.js';
 import { findTextSpans, DEFAULT_FILLERS } from '../utils/cutEditing.js';
 import { transcribeAudio } from '../utils/whisperRunner.js';
 import { proofreadTranscript } from '../utils/proofread.js';
+import { checkOverlayPlacement, hasAudioStream } from '../utils/overlayPlacement.js';
 import { writeFileSync } from 'fs';
 
 export interface MCPTool {
@@ -101,7 +102,14 @@ export class PremiereProTools {
           sequenceId: z.string().optional().describe('Target sequence. Defaults to the active sequence.'),
           videoTrackIndex: z.number().optional().describe('Video track index. Default 0 (V1).'),
           audioTrackIndex: z.number().optional().describe('Audio track index. Default 0 (A1).'),
-          withAudio: z.boolean().optional().describe('Place the linked audio too. Default true.')
+          withAudio: z.boolean().optional().describe('Place the linked audio too. Default true. Overlay mode = videoTrackIndex>=1 + mode:"overwrite" + withAudio:false: media with an audio stream is refused (its linked audio would overwrite the voice track), and the result is judged by "nothing else moved" instead of timeline growth.')
+        })
+      },
+      {
+        name: 'import_media',
+        description: 'Imports one media file (image, video, audio) into the project root bin and returns its project item id and mediaPath. Use before insert_clip when the file is not in the project yet - e.g. a rendered motion-graphics mp4 for an overlay.',
+        inputSchema: z.object({
+          filePath: z.string().describe('Absolute path of the file to import.')
         })
       },
       {
@@ -426,6 +434,8 @@ export class PremiereProTools {
           return await this.listSequenceTracks(args.sequenceId, args.includeSourceTimes, args.compact);
         case 'insert_clip':
           return await this.insertClip(args);
+        case 'import_media':
+          return await this.importMedia(args.filePath);
         case 'get_project_info':
           return await this.getProjectInfo();
         case 'save_project':
@@ -653,21 +663,25 @@ export class PremiereProTools {
         for (var i = 0; i < audioTracks.length; i++) if (audioTracks[i].clipCount > 0) usedA.push(audioTracks[i]);
 
         var measuredEnd = 0;
-        var totalGaps = 0;
-        for (var i = 0; i < usedV.length; i++) { if (usedV[i].lastEnd > measuredEnd) measuredEnd = usedV[i].lastEnd; totalGaps += usedV[i].gapCount; }
-        for (var i = 0; i < usedA.length; i++) { if (usedA[i].lastEnd > measuredEnd) measuredEnd = usedA[i].lastEnd; totalGaps += usedA[i].gapCount; }
+        var totalGaps = 0;      // base tracks (V1 + A1) only: the cut lives there
+        var overlayGaps = 0;    // V2+/A2+ are sparse by design (graphics, music)
+        for (var i = 0; i < usedV.length; i++) { if (usedV[i].lastEnd > measuredEnd) measuredEnd = usedV[i].lastEnd; if (usedV[i].index === 0) totalGaps += usedV[i].gapCount; else overlayGaps += usedV[i].gapCount; }
+        for (var i = 0; i < usedA.length; i++) { if (usedA[i].lastEnd > measuredEnd) measuredEnd = usedA[i].lastEnd; if (usedA[i].index === 0) totalGaps += usedA[i].gapCount; else overlayGaps += usedA[i].gapCount; }
 
         var avParity = true, parityNote = null;
-        if (usedV.length === 1 && usedA.length === 1) {
-          if (usedV[0].clipCount !== usedA[0].clipCount) {
+        var baseV = videoTracks.length ? videoTracks[0] : null;
+        var baseA = audioTracks.length ? audioTracks[0] : null;
+        if (baseV && baseA && baseV.clipCount > 0 && baseA.clipCount > 0) {
+          if (baseV.clipCount !== baseA.clipCount) {
             avParity = false;
-            parityNote = "V1 has " + usedV[0].clipCount + " clips, A1 has " + usedA[0].clipCount + " - A/V may be out of sync";
-          } else if (Math.abs(usedV[0].lastEnd - usedA[0].lastEnd) > 0.0005) {
+            parityNote = "V1 has " + baseV.clipCount + " clips, A1 has " + baseA.clipCount + " - A/V may be out of sync";
+          } else if (Math.abs(baseV.lastEnd - baseA.lastEnd) > 0.0005) {
             avParity = false;
-            parityNote = "V1 ends at " + usedV[0].lastEnd + "s, A1 at " + usedA[0].lastEnd + "s";
+            parityNote = "V1 ends at " + baseV.lastEnd + "s, A1 at " + baseA.lastEnd + "s";
           }
-        } else if (usedV.length > 1 || usedA.length > 1) {
-          parityNote = "more than one populated track per type - parity not checked";
+        }
+        if (usedV.length > 1 || usedA.length > 1) {
+          parityNote = (parityNote ? parityNote + "; " : "") + "parity and gaps judged on V1/A1 - upper tracks reported as overlayGapCount";
         }
 
         var reported = sequence.end ? __ticksToSeconds(sequence.end) : null;
@@ -683,6 +697,7 @@ export class PremiereProTools {
             populatedVideoTracks: usedV.length,
             populatedAudioTracks: usedA.length,
             gapCount: totalGaps,
+            overlayGapCount: overlayGaps,
             contiguous: totalGaps === 0,
             avParity: avParity,
             note: parityNote
@@ -723,6 +738,33 @@ export class PremiereProTools {
     }
     if (!projectItemId && !sourceMediaPath) {
       return JSON.stringify({ success: false, error: 'pass projectItemId or sourceMediaPath' });
+    }
+
+    const overlayMode = videoTrackIndex >= 1 && mode === 'overwrite' && withAudio === false;
+    if (withAudio === false) {
+      // Overwriting a video item that has an audio stream overwrites its linked
+      // audio onto an audio track - usually the voice. Removing it afterwards
+      // leaves silence, so refuse up front.
+      let mediaPath: string | undefined = sourceMediaPath;
+      if (!mediaPath && projectItemId) {
+        try {
+          const r: any = await this.bridge.executeScript(`
+            try { var it = __findProjectItem(${JSON.stringify(projectItemId)});
+              return JSON.stringify({ success: !!it, mediaPath: it && it.getMediaPath ? it.getMediaPath() : null });
+            } catch (e) { return JSON.stringify({ success: false }); }`);
+          const parsed = typeof r === 'string' ? JSON.parse(r) : r;
+          mediaPath = parsed?.mediaPath || undefined;
+        } catch { /* fall through to the post-check */ }
+      }
+      if (mediaPath) {
+        const audio = await hasAudioStream(mediaPath);
+        if (audio === true) {
+          return JSON.stringify({
+            success: false,
+            error: `${mediaPath} has an audio stream; withAudio:false cannot stop Premiere from overwriting its linked audio onto an existing audio track. Strip it first (ffmpeg -i in.mp4 -an -c:v copy out.mp4), import the silent file and place that.`,
+          });
+        }
+      }
     }
 
     const script = `
@@ -772,6 +814,22 @@ export class PremiereProTools {
         var beforeV = endOf(sequence.videoTracks[vIdx]);
         var beforeVCount = sequence.videoTracks[vIdx].clips.numItems;
 
+        function snap(tracks) {
+          var out = [];
+          for (var si = 0; si < tracks.numTracks; si++) {
+            var tr = tracks[si], last = 0, cov = 0;
+            for (var sj = 0; sj < tr.clips.numItems; sj++) {
+              var sc = tr.clips[sj];
+              if (sc.end.seconds > last) last = sc.end.seconds;
+              cov += sc.duration.seconds;
+            }
+            out.push({ index: si, clipCount: tr.clips.numItems, lastEnd: last, coveredSec: cov });
+          }
+          return out;
+        }
+        var videoBefore = snap(sequence.videoTracks);
+        var audioBefore = snap(sequence.audioTracks);
+
         var at = __secondsToTicks(${timelineAt});
         var isInsert = ${JSON.stringify(mode)} !== "overwrite";
         var placed = [];
@@ -804,7 +862,18 @@ export class PremiereProTools {
         if (prevOut !== null) { try { item.setOutPoint(prevOut, 4); } catch (e) {} }
 
         var afterV = endOf(sequence.videoTracks[vIdx]);
+        var overlayClips = [];
+        var otr = sequence.videoTracks[vIdx];
+        for (var oc = 0; oc < otr.clips.numItems; oc++) overlayClips.push({ start: otr.clips[oc].start.seconds, end: otr.clips[oc].end.seconds });
+        var frameSec = 0;
+        try { frameSec = parseInt(sequence.timebase, 10) / 254016000000; } catch (e) {}
         return JSON.stringify({
+          videoBefore: videoBefore,
+          videoAfter: snap(sequence.videoTracks),
+          audioBefore: audioBefore,
+          audioAfter: snap(sequence.audioTracks),
+          overlayClips: overlayClips,
+          frameSec: frameSec,
           success: true,
           mode: isInsert ? "insert" : "overwrite",
           sequenceId: sequence.sequenceID,
@@ -825,9 +894,46 @@ export class PremiereProTools {
     `;
 
     const raw: any = await this.bridge.executeScript(script);
+    if (overlayMode) return await this.verifyOverlay(raw, sequenceId, videoTrackIndex, timelineAt, sourceOut - sourceIn);
     return await this.withVerification(raw, sequenceId, {
       expectedGrowthSec: sourceOut - sourceIn,
       growthKey: 'videoGrewBySec',
+    });
+  }
+
+  /**
+   * Overlay placements are judged by "nothing underneath moved", not by growth:
+   * V2 is sparse by design, so its gaps and its end time say nothing about
+   * whether the edit is right.
+   */
+  private async verifyOverlay(raw: any, sequenceId: string | undefined, videoTrackIndex: number, timelineAt: number, spanSec: number): Promise<any> {
+    let parsed: any;
+    try { parsed = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return raw; }
+    if (!parsed || parsed.success === false) return typeof raw === 'string' ? raw : JSON.stringify(raw);
+
+    const problems = checkOverlayPlacement({
+      videoTrackIndex, timelineAt, spanSec,
+      frameSec: Number(parsed.frameSec) || 1 / 30,
+      videoBefore: parsed.videoBefore || [], videoAfter: parsed.videoAfter || [],
+      audioBefore: parsed.audioBefore || [], audioAfter: parsed.audioAfter || [],
+      overlayClips: parsed.overlayClips || [],
+    });
+
+    let verify: any = null;
+    try {
+      const tracksRaw: any = await this.listSequenceTracks(sequenceId ?? parsed.sequenceId ?? '', true, true);
+      const tracks = typeof tracksRaw === 'string' ? JSON.parse(tracksRaw) : tracksRaw;
+      verify = tracks?.verify ?? null;
+    } catch { /* best effort */ }
+
+    const { videoBefore, videoAfter, audioBefore, audioAfter, ...rest } = parsed;
+    return JSON.stringify({
+      ...rest,
+      overlay: true,
+      success: problems.length === 0,
+      verify,
+      verified: problems.length === 0,
+      verifyProblems: problems.length ? problems : null,
     });
   }
 
